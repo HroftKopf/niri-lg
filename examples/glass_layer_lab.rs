@@ -40,6 +40,13 @@ struct Pane {
     height: u32,
     left: i32,
     top: i32,
+    radius: f64,
+}
+struct InputPlane {
+    surface: WlSurface,
+    role: ZwlrLayerSurfaceV1,
+    viewport: WpViewport,
+    buffer: WlBuffer,
 }
 #[derive(Default)]
 struct State {
@@ -48,7 +55,9 @@ struct State {
     pointer: Option<WlPointer>,
     cursor_manager: Option<WpCursorShapeManagerV1>,
     cursor: Option<WpCursorShapeDeviceV1>,
-    focus: Option<usize>,
+    input: Option<InputPlane>,
+    input_size: (u32, u32),
+    input_focused: bool,
     pointer_position: (f64, f64),
     enter_serial: u32,
     drag: Option<(usize, f64, f64)>,
@@ -58,6 +67,27 @@ impl State {
     fn cursor_shape(&self, shape: Shape) {
         if let Some(cursor) = &self.cursor {
             cursor.set_shape(self.enter_serial, shape);
+        }
+    }
+
+    fn hit(&self) -> Option<usize> {
+        if !self.input_focused { return None; }
+        let (x, y) = self.pointer_position;
+        self.panes.iter().enumerate().rev().find_map(|(i, pane)| {
+            let pad = 24.0;
+            inside(x - f64::from(pane.left) - pad,
+                   y - f64::from(pane.top) - pad,
+                   f64::from(pane.width) - 2.0 * pad,
+                   f64::from(pane.height) - 2.0 * pad,
+                   pane.radius).then_some(i)
+        })
+    }
+
+    fn refresh_cursor(&self) {
+        if self.input_focused {
+            self.cursor_shape(if self.drag.is_some() { Shape::Grabbing }
+                else if self.hit().is_some() { Shape::Grab }
+                else { Shape::Default });
         }
     }
 
@@ -107,7 +137,7 @@ impl Dispatch<WlSeat, ()> for State {
                 if let Some(pointer) = state.pointer.take() {
                     if pointer.version() >= 3 { pointer.release(); }
                 }
-                state.focus = None;
+                state.input_focused = false;
                 state.drag = None;
                 state.pending_position = None;
             }
@@ -120,40 +150,42 @@ impl Dispatch<WlPointer, ()> for State {
         _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
-                state.focus = state.panes.iter().position(|pane| pane.surface == surface);
+                state.input_focused = state.input.as_ref().is_some_and(|p| p.surface == surface);
                 state.pointer_position = (surface_x, surface_y);
                 state.enter_serial = serial;
-                if state.focus.is_some() {
-                    state.cursor_shape(if state.drag.is_some() { Shape::Grabbing } else { Shape::Grab });
-                }
+                state.refresh_cursor();
             }
             wl_pointer::Event::Leave { .. } => {
-                state.focus = None;
+                state.input_focused = false;
                 state.drag = None;
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 state.pointer_position = (surface_x, surface_y);
                 if let Some((i, grab_x, grab_y)) = state.drag {
+                    // Input plane never moves: use stable output-local coordinates.
                     let pane = &state.panes[i];
-                    // Wayland motion is surface-local. Retain the original
-                    // grab offset and convert using the last committed margin.
-                    let left = (f64::from(pane.left) + surface_x - grab_x).round() as i32;
-                    let top = (f64::from(pane.top) + surface_y - grab_y).round() as i32;
-                    state.pending_position = Some((i, left.max(0), top.max(0)));
+                    let max_x = state.input_size.0.saturating_sub(pane.width) as i32;
+                    let max_y = state.input_size.1.saturating_sub(pane.height) as i32;
+                    let left = ((surface_x - grab_x).round() as i32).clamp(0, max_x);
+                    let top = ((surface_y - grab_y).round() as i32).clamp(0, max_y);
+                    state.pending_position = Some((i, left, top));
                 }
+                state.refresh_cursor();
             }
             wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(button_state), .. } => {
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
-                        if let Some(i) = state.focus {
+                        if let Some(i) = state.hit() {
                             let (x, y) = state.pointer_position;
-                            state.drag = Some((i, x, y));
-                            state.cursor_shape(Shape::Grabbing);
+                            let pane = &state.panes[i];
+                            state.drag = Some((i, x - f64::from(pane.left), y - f64::from(pane.top)));
+                            state.refresh_cursor();
                         }
                     }
                     wl_pointer::ButtonState::Released => {
+                        state.apply_move();
                         state.drag = None;
-                        if state.focus.is_some() { state.cursor_shape(Shape::Grab); }
+                        state.refresh_cursor();
                     }
                     _ => {}
                 }
@@ -168,6 +200,17 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         event: zwlr_layer_surface_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
+                if let Some(input) = state.input.as_ref().filter(|p| p.role == *role) {
+                    role.ack_configure(serial);
+                    if width > 0 && height > 0 {
+                        state.input_size = (width, height);
+                        input.viewport.set_destination(width as i32, height as i32);
+                        input.surface.attach(Some(&input.buffer), 0, 0);
+                        input.surface.damage_buffer(0, 0, 1, 1);
+                        input.surface.commit();
+                    }
+                    return;
+                }
                 let Some(pane) = state.panes.iter().find(|p| p.role == *role) else { return };
                 role.ack_configure(serial);
                 pane.viewport.set_destination(
@@ -238,15 +281,19 @@ fn rim_pixels(w: u32, h: u32, pad: u32, radius: f64) -> Vec<u8> {
 
 // Standard release-compatible wl_shm; only the narrow rim is nontransparent.
 fn rim_buffer(shm: &WlShm, qh: &QueueHandle<State>, w: u32, h: u32, pad: u32, radius: f64) -> Result<WlBuffer, Box<dyn std::error::Error>> {
+    let pixels = rim_pixels(w, h, pad, radius);
+    let bw = ((w + 2 * pad) * RASTER_SCALE) as i32;
+    let bh = ((h + 2 * pad) * RASTER_SCALE) as i32;
+    shm_buffer(shm, qh, bw, bh, &pixels)
+}
+
+fn shm_buffer(shm: &WlShm, qh: &QueueHandle<State>, bw: i32, bh: i32, pixels: &[u8]) -> Result<WlBuffer, Box<dyn std::error::Error>> {
     use std::os::unix::fs::OpenOptionsExt;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
     let path = std::path::PathBuf::from(runtime).join(format!("niri-glass-lab-buffer-{}", std::process::id()));
     let mut file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
     std::fs::remove_file(&path)?;
-    let pixels = rim_pixels(w, h, pad, radius);
-    file.write_all(&pixels)?;
-    let bw = ((w + 2 * pad) * RASTER_SCALE) as i32;
-    let bh = ((h + 2 * pad) * RASTER_SCALE) as i32;
+    file.write_all(pixels)?;
     let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, qh, ());
     let buffer = pool.create_buffer(0, bw, bh, bw * 4, wl_shm::Format::Argb8888, qh, ());
     pool.destroy();
@@ -294,7 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let width = w + pad * 2;
         let height = h + pad * 2;
         let surface = compositor.create_surface(&qh, ());
-        let role = shell.get_layer_surface(&surface, None, Layer::Overlay, namespace.to_owned(), &qh, ());
+        let role = shell.get_layer_surface(&surface, None, Layer::Top, namespace.to_owned(), &qh, ());
         role.set_size(width, height);
         role.set_anchor(Anchor::Top | Anchor::Left);
         role.set_margin(top, 0, 0, left);
@@ -307,19 +354,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         effect.set_blur_region(Some(&region));
         region.destroy();
         let input = compositor.create_region(&qh, ());
-        // Only the visible pane receives clicks, not its transparent padding.
-        input.add(pad as i32, pad as i32, w as i32, h as i32);
+        // The separate stationary input plane handles pointer events.
         surface.set_input_region(Some(&input));
         input.destroy();
         surface.commit();
-        state.panes.push(Pane { surface, role, viewport, buffer, _effect: effect, width, height, left, top });
+        state.panes.push(Pane { surface, role, viewport, buffer, _effect: effect, width, height, left, top, radius });
     }
+    // Transparent, fixed output-sized Overlay above the Top-layer panes.
+    // Test only: intentionally captures pointer input throughout the lab.
+    let surface = compositor.create_surface(&qh, ());
+    let role = shell.get_layer_surface(&surface, None, Layer::Overlay, "hks-glass-layer-input".to_owned(), &qh, ());
+    role.set_size(0, 0);
+    role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+    role.set_exclusive_zone(-1);
+    let viewport = viewporter.get_viewport(&surface, &qh, ());
+    let buffer = shm_buffer(&shm, &qh, 1, 1, &[0; 4])?;
+    surface.commit();
+    state.input = Some(InputPlane { surface, role, viewport, buffer });
+
     eprintln!("[glass-layer-lab] Drag either pane with the left mouse button");
     while !state.closed {
         queue.blocking_dispatch(&mut state)?;
-        // Coalesce pointer events from one dispatch before moving the surface.
-        // Synchronize margin changes before processing the next movement batch.
-        if state.apply_move() { queue.roundtrip(&mut state)?; }
+        state.apply_move();
+        conn.flush()?;
     }
     Ok(())
 }
