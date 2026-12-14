@@ -105,6 +105,9 @@ pub struct ResolvedWindowRules {
     /// Whether to clip this window to its geometry, including the corner radius.
     pub clip_to_geometry: Option<bool>,
 
+    /// Allow plain left-button movement of this floating window (opt-in).
+    pub drag_on_click: Option<bool>,
+
     /// Whether to bob this window up and down.
     pub baba_is_float: Option<bool>,
 
@@ -286,6 +289,9 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.clip_to_geometry {
                     resolved.clip_to_geometry = Some(x);
+                }
+                if let Some(x) = rule.drag_on_click {
+                    resolved.drag_on_click = Some(x);
                 }
                 if let Some(x) = rule.baba_is_float {
                     resolved.baba_is_float = Some(x);

@@ -61,6 +61,9 @@ pub struct WindowRule {
     pub geometry_corner_radius: Option<CornerRadius>,
     #[knuffel(child, unwrap(argument))]
     pub clip_to_geometry: Option<bool>,
+    /// Allow dragging a floating window with plain left mouse button.
+    #[knuffel(child, unwrap(argument))]
+    pub drag_on_click: Option<bool>,
     #[knuffel(child, unwrap(argument))]
     pub baba_is_float: Option<bool>,
     #[knuffel(child, unwrap(argument))]

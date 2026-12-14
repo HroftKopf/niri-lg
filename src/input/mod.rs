@@ -2879,7 +2879,11 @@ impl State {
                 // Check if we need to start an interactive move.
                 if button == Some(MouseButton::Left) && !pointer.is_grabbed() {
                     let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
-                    if is_overview_open || mod_down {
+                    // Opt-in drag surfaces use the normal compositor move grab,
+                    // preserving the pointer's initial offset until release.
+                    let drag_on_click = mapped.is_floating()
+                        && mapped.rules().drag_on_click == Some(true);
+                    if is_overview_open || mod_down || drag_on_click {
                         let location = pointer.current_location();
 
                         if !is_overview_open {

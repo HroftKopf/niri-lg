@@ -88,7 +88,7 @@ def main():
                                "font_size": "6"}, env)
             processes.append(lens)
             wait_window(LENS, lens, env)
-            print("[glass-lab] Ready. Ctrl+LMB: move lens; Ctrl+arrows: nudge focused lens. Ctrl+Shift+E: quit nested niri.", flush=True)
+            print("[glass-lab] Ready. LMB: drag lens; Ctrl+arrows: nudge focused lens. Ctrl+Shift+E: quit nested niri.", flush=True)
             while all(p.poll() is None for p in processes):
                 time.sleep(0.25)
         finally:
