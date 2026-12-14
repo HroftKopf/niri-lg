@@ -1,4 +1,9 @@
 // Standalone nested compositor test. No host configuration or session changes.
+input {
+    // The host uses Super; leave it alone. Nested Mod is Ctrl only.
+    mod-key-nested "Ctrl"
+}
+
 layout {
     gaps 0
     focus-ring { off; }
@@ -26,7 +31,14 @@ window-rule {
     geometry-corner-radius 46
     clip-to-geometry true
     focus-ring { off; }
-    border { off; }
+    border {
+        on
+        width 1
+        active-gradient from="#ffffffb0" to="#ffffff35" angle=135
+        inactive-gradient from="#ffffffb0" to="#ffffff35" angle=135
+        urgent-color "#ffffff80"
+    }
+    draw-border-with-background false
     shadow { off; }
     background-effect {
         xray false
@@ -42,4 +54,8 @@ window-rule {
 binds {
     Mod+Q { close-window; }
     Mod+Shift+E { quit; }
+    Mod+Left { spawn "niri" "msg" "action" "move-floating-window" "--x=-24"; }
+    Mod+Right { spawn "niri" "msg" "action" "move-floating-window" "--x=+24"; }
+    Mod+Up { spawn "niri" "msg" "action" "move-floating-window" "--y=-24"; }
+    Mod+Down { spawn "niri" "msg" "action" "move-floating-window" "--y=+24"; }
 }
