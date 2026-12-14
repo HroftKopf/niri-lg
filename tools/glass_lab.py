@@ -161,8 +161,10 @@ def launch_nested():
         for key in ("WAYLAND_SOCKET", "DISPLAY", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
             client_env.pop(key, None)
         print(f"[glass-lab] Nested sockets: {sockets}", flush=True)
-        clients = subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve()), "--clients"],
-                                   cwd=ROOT, env=client_env)
+        client_args = [sys.executable, "-u", str(Path(__file__).resolve()), "--clients"]
+        if "--layer" in sys.argv:
+            client_args.append("--layer")
+        clients = subprocess.Popen(client_args, cwd=ROOT, env=client_env)
         while nested.poll() is None:
             code = clients.poll()
             if code is not None:
@@ -208,6 +210,17 @@ def main():
                             "background_opacity": "1.0", "background": "#ffffff"}, env)
             processes.append(bg)
             wait_window(BG, bg, env)
+            if "--layer" in sys.argv:
+                example = ROOT / "target/release/examples/glass_layer_lab"
+                if not example.is_file():
+                    raise RuntimeError("Build the example: cargo build --release --locked --example glass_layer_lab")
+                layer = subprocess.Popen([str(example)], env=env)
+                processes.append(layer)
+                while all(p.poll() is None for p in processes):
+                    time.sleep(0.25)
+                if layer.poll() not in (None, 0):
+                    return layer.returncode
+                return
             lens = kitty(LENS, {"background_opacity": "0.025", "background": "#ffffff",
                                "font_size": "6"}, env)
             processes.append(lens)

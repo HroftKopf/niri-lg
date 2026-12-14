@@ -302,6 +302,7 @@ pub fn render_for_tile(
     geometry: Rectangle<f64, Logical>,
     scale: f64,
     clip_to_geometry: bool,
+    respect_liquid_region: bool,
     surface: &WlSurface,
     surface_off: Point<f64, Logical>,
     surface_anim_scale: Scale<f64>,
@@ -321,7 +322,11 @@ pub fn render_for_tile(
         if ctx.target != crate::render_helpers::RenderTarget::Output || should_block_out {
             effect.liquid_glass = None;
         }
-        let blur_region = if effect.liquid_glass.is_some() { None } else { get_cached_blur_region(states) };
+        let blur_region = if effect.liquid_glass.is_some() && !respect_liquid_region {
+            None
+        } else {
+            get_cached_blur_region(states)
+        };
         let has_blur_region = blur_region.as_ref().is_some_and(|r| !r.is_empty());
 
         background_effect.update_config(blur_config);
@@ -334,16 +339,45 @@ pub fn render_for_tile(
         let mut surface_geo = surface_geo(states).unwrap_or_default().to_f64();
         surface_geo.loc += surface_off;
 
-        let Some(params) = render_params_for_tile(
-            geometry,
-            scale,
-            clip_to_geometry,
-            should_block_out,
-            blur_region,
-            surface_geo,
-            surface_anim_scale,
-        ) else {
-            return;
+        let params = if respect_liquid_region && effect.liquid_glass.is_some() {
+            if let Some(rects) = blur_region {
+                // Use the client's visible material region, not its padded surface.
+                // An explicitly empty region suppresses optics (e.g. dismissal).
+                let region = TransformedRegion {
+                    rects,
+                    scale: surface_anim_scale,
+                    offset: geometry.loc + surface_off,
+                };
+                let Some(bounds) = super::liquid_glass::region_bounds(&region, geometry, scale) else {
+                    return;
+                };
+                RenderParams {
+                    geometry: bounds,
+                    clip: Some((bounds, radius)),
+                    subregion: Some(region),
+                    scale,
+                }
+            } else {
+                RenderParams {
+                    geometry,
+                    clip: Some((geometry, radius)),
+                    subregion: None,
+                    scale,
+                }
+            }
+        } else {
+            let Some(params) = render_params_for_tile(
+                geometry,
+                scale,
+                clip_to_geometry,
+                should_block_out,
+                blur_region,
+                surface_geo,
+                surface_anim_scale,
+            ) else {
+                return;
+            };
+            params
         };
 
         let xray_pos = xray_pos.offset(params.geometry.loc - geometry.loc);

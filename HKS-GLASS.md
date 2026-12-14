@@ -19,3 +19,14 @@ Rebuild after adding `drag-on-click` (Rust and KDL changes). The normal composit
 The `--launch` supervisor starts only a new nested instance, discovers its announced socket names, and starts the test clients with those exact sockets. It keeps stderr/stdout visible instead of using Niri's silent child spawner. No rebuild needed for the supervisor. Runtime unverified.
 
 The launcher now waits for the mapped lens to become floating, explicitly moves it to the floating layout by ID if necessary, requests 240×96, positions it at (120,100), and checks the reported layout before declaring readiness. IPC actions are restricted to the nested socket. No Rust rebuild required. Runtime validation pending.
+
+## Layer-shell test
+
+The existing background effect is shared by windows and layers. Layer surfaces with a liquid material now respect the client's explicit effect region, including empty regions, and use that region's bounds for the optical geometry. This avoids applying refraction to transparent shadow padding in launchers. Existing window behavior is unchanged. The example uses two transparent layer-shell surfaces with a 24-point margin, a 240×96 lens and a 580×54 panel. No new dependencies or compositor protocol extensions. Build and launch:
+
+```bash
+cargo build --release --locked --features hks-continuous-corners --bin niri --example glass_layer_lab
+python3 -u tools/glass_lab.py --launch --layer
+```
+
+This test is not hks-shell integration. Rust compilation and visual behavior are pending. Fixed corner smoothing remains unchanged.
