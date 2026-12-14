@@ -57,22 +57,63 @@ def kitty(app_id, options, env):
     print(f"[glass-lab] Starting {app_id} on {env['WAYLAND_DISPLAY']}", flush=True)
     return subprocess.Popen(args + ["sh", "-c", "printf '\\033[?25l'; exec sleep infinity"], env=env)
 
+def ipc_windows(env):
+    result = subprocess.run([str(NIRI), "msg", "--json", "windows"],
+                            env=env, capture_output=True, text=True, timeout=2, check=True)
+    return json.loads(result.stdout)
+
+def action(env, name, window_id, *args):
+    command = [str(NIRI), "msg", "action", name, "--id", str(window_id), *args]
+    print(f"[glass-lab] IPC: {command[3:]}", flush=True)
+    subprocess.run(command, env=env, timeout=5, check=True)
+
 def wait_window(app_id, process, env):
     end = time.monotonic() + 30
     last = "no IPC response"
     while time.monotonic() < end and process.poll() is None:
         try:
-            result = subprocess.run([str(NIRI), "msg", "--json", "windows"],
-                                    env=env, capture_output=True, text=True, timeout=2, check=True)
-            windows = json.loads(result.stdout)
+            windows = ipc_windows(env)
             last = repr([(w.get("id"), w.get("app_id"), w.get("is_floating")) for w in windows])
-            if any(w.get("app_id") == app_id for w in windows):
-                print(f"[glass-lab] Mapped {app_id}: {last}", flush=True)
-                return
+            for w in windows:
+                if w.get("app_id") == app_id:
+                    print(f"[glass-lab] Mapped {app_id}: {last}", flush=True)
+                    return w
         except (OSError, ValueError, subprocess.SubprocessError, AttributeError) as exc:
             last = str(exc)
         time.sleep(0.15)
     raise RuntimeError(f"window did not appear: {app_id}; kitty exit={process.poll()}; last IPC: {last}")
+
+def prepare_lens(window, env):
+    window_id = window["id"]
+    # IPC can expose a newly mapped window before floating state is refreshed.
+    # Wait briefly, then use an idempotent explicit layout action, never toggle.
+    deadline = time.monotonic() + 0.8
+    while not window.get("is_floating") and time.monotonic() < deadline:
+        time.sleep(0.1)
+        window = next(w for w in ipc_windows(env) if w["id"] == window_id)
+    if not window.get("is_floating"):
+        action(env, "move-window-to-floating", window_id)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        window = next(w for w in ipc_windows(env) if w["id"] == window_id)
+        if window.get("is_floating"):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError(f"lens remains tiled: {window}")
+    action(env, "set-window-width", window_id, "240")
+    action(env, "set-window-height", window_id, "96")
+    # Place lens near upper-left grid band rather than in a potentially hidden column.
+    action(env, "move-floating-window", window_id, "--x=120", "--y=100")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        window = next(w for w in ipc_windows(env) if w["id"] == window_id)
+        size = window.get("layout", {}).get("window_size")
+        if window.get("is_floating") and size and abs(size[0]-240)<=4 and abs(size[1]-96)<=4:
+            print(f"[glass-lab] Floating lens confirmed: id={window_id}, layout={window['layout']}", flush=True)
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"lens size not confirmed: {window}")
 
 def launch_nested():
     """Supervise a new compositor and its clients without Niri's silent spawner."""
@@ -130,7 +171,9 @@ def launch_nested():
                     return code
                 break
             time.sleep(0.15)
-        return nested.poll() or 0
+        code = nested.poll()
+        print(f"[glass-lab] Nested compositor exit={code}", flush=True)
+        return code or 0
     finally:
         if clients is not None and clients.poll() is None:
             clients.terminate()
@@ -168,7 +211,8 @@ def main():
             lens = kitty(LENS, {"background_opacity": "0.025", "background": "#ffffff",
                                "font_size": "6"}, env)
             processes.append(lens)
-            wait_window(LENS, lens, env)
+            window = wait_window(LENS, lens, env)
+            prepare_lens(window, env)
             print("[glass-lab] Ready. LMB: drag lens; Ctrl+arrows: nudge focused lens. Ctrl+Shift+E: quit nested niri.", flush=True)
             while all(p.poll() is None for p in processes):
                 time.sleep(0.25)

@@ -17,3 +17,5 @@ The Python standard-library script generates a color grid PNG, opens an opaque m
 Rebuild after adding `drag-on-click` (Rust and KDL changes). The normal compositor move grab handles motion and release. This rule intentionally consumes plain left-button gestures in matched floating windows; do not enable it for interactive application windows. Runtime and build validation of this change remain pending.
 
 The `--launch` supervisor starts only a new nested instance, discovers its announced socket names, and starts the test clients with those exact sockets. It keeps stderr/stdout visible instead of using Niri's silent child spawner. No rebuild needed for the supervisor. Runtime unverified.
+
+The launcher now waits for the mapped lens to become floating, explicitly moves it to the floating layout by ID if necessary, requests 240×96, positions it at (120,100), and checks the reported layout before declaring readiness. IPC actions are restricted to the nested socket. No Rust rebuild required. Runtime validation pending.
