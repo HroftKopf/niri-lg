@@ -32,6 +32,7 @@ pub struct BackgroundEffect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Options {
+    pub liquid_glass: Option<niri_config::LiquidGlass>,
     pub blur: bool,
     pub xray: bool,
     pub noise: Option<f64>,
@@ -40,7 +41,8 @@ pub struct Options {
 
 impl Options {
     fn is_visible(&self) -> bool {
-        self.xray
+        self.liquid_glass.is_some()
+            || self.xray
             || self.blur
             || self.noise.is_some_and(|x| x > 0.)
             || self.saturation.is_some_and(|x| x != 1.)
@@ -122,6 +124,7 @@ impl BackgroundEffect {
         };
 
         let mut options = Options {
+            liquid_glass: effect.liquid_glass,
             blur,
             xray: effect.xray == Some(true),
             noise: effect.noise,
@@ -134,6 +137,7 @@ impl BackgroundEffect {
             options.xray = true;
         }
 
+        if options.liquid_glass.is_some() { options.xray = false; }
         if self.options == options && self.corner_radius == corner_radius {
             return;
         }
@@ -163,14 +167,22 @@ impl BackgroundEffect {
         if let Some(clip) = &mut params.clip {
             clip.1 = self.corner_radius;
         }
-        params.fit_clip_radius();
+        if self.options.liquid_glass.is_some() {
+            if let Some((geo, radius)) = &mut params.clip {
+                *radius = radius.fit_to(geo.size.w as f32, geo.size.h as f32);
+            }
+        } else {
+            params.fit_clip_radius();
+        }
 
         let damage = self.damage.render(params.geometry);
 
         // Use noise/saturation from options, falling back to blur defaults if blurred, and
         // to no effect if not blurred.
         let blur = self.options.blur && !self.blur_config.off;
-        let blur_options = blur.then_some(BlurOptions::from(self.blur_config));
+        let blur_options = if let Some(material) = self.options.liquid_glass {
+            super::liquid_glass::blur_options(material)
+        } else { blur.then_some(BlurOptions::from(self.blur_config)) };
         let noise = if blur { self.blur_config.noise } else { 0. };
         let noise = self.options.noise.unwrap_or(noise) as f32;
         let saturation = if blur {
@@ -180,6 +192,9 @@ impl BackgroundEffect {
         };
         let saturation = self.options.saturation.unwrap_or(saturation) as f32;
 
+        let (noise, saturation) = if self.options.liquid_glass.is_some() {
+            (self.options.noise.unwrap_or(0.0) as f32, self.options.saturation.unwrap_or(1.0) as f32)
+        } else { (noise, saturation) };
         if self.options.xray {
             let Some(xray) = ctx.xray else {
                 return;
@@ -199,7 +214,7 @@ impl BackgroundEffect {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation);
+                .render(ns, params, blur_options, noise, saturation, self.options.liquid_glass);
             push(elem.into());
         }
     }
@@ -301,7 +316,12 @@ pub fn render_for_tile(
         let background_effect = SurfaceBackgroundEffect::get(states);
         let mut background_effect = background_effect.0.lock().unwrap();
 
-        let blur_region = get_cached_blur_region(states);
+        // Optics are experimental and only enabled for display output.
+        let mut effect = effect;
+        if ctx.target != crate::render_helpers::RenderTarget::Output || should_block_out {
+            effect.liquid_glass = None;
+        }
+        let blur_region = if effect.liquid_glass.is_some() { None } else { get_cached_blur_region(states) };
         let has_blur_region = blur_region.as_ref().is_some_and(|r| !r.is_empty());
 
         background_effect.update_config(blur_config);

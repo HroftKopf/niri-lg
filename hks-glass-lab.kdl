@@ -1,0 +1,20 @@
+// Nested compositor test only.
+window-rule {
+    match app-id="^hks-glass-test$"
+    open-floating true
+    geometry-corner-radius 30
+    clip-to-geometry true
+    focus-ring { off; }
+    border { off; }
+    shadow { off; }
+    background-effect {
+        xray false
+        liquid-glass {
+            refraction 100
+            depth 40
+            frost 1.8
+            dispersion 5
+            highlight 20
+        }
+    }
+}

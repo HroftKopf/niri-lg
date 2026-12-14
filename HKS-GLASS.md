@@ -1,0 +1,11 @@
+# Experimental niri-lg
+
+Base: Niri 26.04 (8ed0da44d974c32c6877d2f4630c314da0717ecb). Separate branch, main untouched.
+
+Build: `cargo build --release --locked --features hks-continuous-corners`.
+Validate: `target/release/niri validate --config "$PWD/hks-glass-lab.kdl"`.
+Run nested (not --session): `target/release/niri --config "$PWD/hks-glass-lab.kdl" -- kitty --class hks-glass-test -o background_opacity=0.15`.
+
+The nested compositor sees only its own windows. Use contrasting content behind the test window. The optional corner feature uses fixed-extent superellipse masks and four coverage samples. The broad Gaussian shadow remains circular. Liquid Glass uses an independent GLSL pass over the existing non-xray framebuffer and optional weak Kawase blur. Refraction/dispersion/highlight 0–100; depth logical px; frost approximate strength. Optics are disabled in capture and blocked-out paths. Original shaders remain the fallback. No WGPU dependency. Model informed by [liquid-rust](https://github.com/al1h3n/liquid-rust) (MIT OR Apache-2.0), not Apple's private shader.
+
+Status: source prototype; compilation, KDL parsing, damage, scaling, rotation, visual quality and performance unverified. Do not replace your installed compositor yet.

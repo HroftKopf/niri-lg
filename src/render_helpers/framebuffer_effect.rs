@@ -38,6 +38,7 @@ pub struct FramebufferEffectElement {
     blur_options: Option<BlurOptions>,
     noise: f32,
     saturation: f32,
+    liquid_glass: Option<niri_config::LiquidGlass>,
 }
 
 #[derive(Debug)]
@@ -68,6 +69,7 @@ impl FramebufferEffect {
         blur_options: Option<BlurOptions>,
         noise: f32,
         saturation: f32,
+        liquid_glass: Option<niri_config::LiquidGlass>,
     ) -> FramebufferEffectElement {
         let (clip_geo, corner_radius) = params
             .clip
@@ -89,6 +91,7 @@ impl FramebufferEffect {
             blur_options,
             noise,
             saturation,
+            liquid_glass,
         }
     }
 }
@@ -98,7 +101,8 @@ impl FramebufferEffectElement {
         &self,
         crop: Rectangle<f64, Logical>,
         transform: Transform,
-    ) -> [Uniform<'static>; 7] {
+        optical: bool,
+    ) -> Vec<Uniform<'static>> {
         let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
         let offset = Vec2::new(offset.x as f32, offset.y as f32);
         let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
@@ -116,7 +120,7 @@ impl FramebufferEffectElement {
 
         let clip_geo_size = (self.clip_geo.size.w as f32, self.clip_geo.size.h as f32);
 
-        [
+        let mut uniforms = vec![
             Uniform::new("niri_scale", self.scale),
             Uniform::new("geo_size", clip_geo_size),
             Uniform::new("corner_radius", <[f32; 4]>::from(self.corner_radius)),
@@ -124,7 +128,13 @@ impl FramebufferEffectElement {
             Uniform::new("noise", self.noise),
             Uniform::new("saturation", self.saturation),
             Uniform::new("bg_color", [0f32, 0., 0., 0.]),
-        ]
+        ];
+        if optical {
+            if let Some(material) = self.liquid_glass {
+                uniforms.push(Uniform::new("liquid_optics", super::liquid_glass::uniforms(material)));
+            }
+        }
+        uniforms
     }
 }
 
@@ -388,11 +398,11 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
         );
 
-        let program = Shaders::get_from_frame(frame).postprocess_and_clip.clone();
-        let uniforms = program
-            .is_some()
-            .then(|| self.compute_uniforms(crop, frame.transformation()));
-        let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);
+        let shaders = Shaders::get_from_frame(frame);
+        let optical = self.liquid_glass.is_some() && shaders.liquid_glass.is_some();
+        let program = if optical { shaders.liquid_glass.clone() } else { shaders.postprocess_and_clip.clone() };
+        let uniforms = program.is_some().then(|| self.compute_uniforms(crop, frame.transformation(), optical));
+        let uniforms = uniforms.as_deref().unwrap_or(&[]);
 
         frame.render_texture_from_to(
             texture,

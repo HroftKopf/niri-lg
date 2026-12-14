@@ -30,6 +30,8 @@ pub mod macros;
 
 pub mod animations;
 pub mod appearance;
+pub mod liquid_glass;
+pub use liquid_glass::{LiquidGlass, LiquidGlassRule};
 pub mod binds;
 pub mod debug;
 pub mod error;
@@ -1873,6 +1875,7 @@ mod tests {
                     scroll_factor: None,
                     tiled_state: None,
                     background_effect: BackgroundEffectRule {
+                        liquid_glass: None,
                         xray: None,
                         blur: None,
                         noise: None,
@@ -1882,6 +1885,7 @@ mod tests {
                         opacity: None,
                         geometry_corner_radius: None,
                         background_effect: BackgroundEffectRule {
+                            liquid_glass: None,
                             xray: None,
                             blur: None,
                             noise: None,
@@ -1924,6 +1928,7 @@ mod tests {
                     place_within_backdrop: None,
                     baba_is_float: None,
                     background_effect: BackgroundEffectRule {
+                        liquid_glass: None,
                         xray: None,
                         blur: None,
                         noise: None,
@@ -1933,6 +1938,7 @@ mod tests {
                         opacity: None,
                         geometry_corner_radius: None,
                         background_effect: BackgroundEffectRule {
+                            liquid_glass: None,
                             xray: None,
                             blur: None,
                             noise: None,

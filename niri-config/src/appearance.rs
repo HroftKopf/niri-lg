@@ -1057,6 +1057,8 @@ impl MergeWith<BlurPart> for Blur {
 
 #[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
 pub struct BackgroundEffectRule {
+    #[knuffel(child)]
+    pub liquid_glass: Option<crate::LiquidGlassRule>,
     #[knuffel(child, unwrap(argument))]
     pub xray: Option<bool>,
     #[knuffel(child, unwrap(argument))]
@@ -1070,6 +1072,7 @@ pub struct BackgroundEffectRule {
 /// Resolved background effect rule.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct BackgroundEffect {
+    pub liquid_glass: Option<crate::LiquidGlass>,
     /// Whether to render with xray effect (see through).
     ///
     /// - `None`: xray if any background effect is active
@@ -1092,6 +1095,9 @@ pub struct BackgroundEffect {
 impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
     fn merge_with(&mut self, part: &BackgroundEffectRule) {
         merge_clone_opt!((self, part), xray, blur);
+        if let Some(rule) = part.liquid_glass {
+            self.liquid_glass = crate::LiquidGlass::from_rule(self.liquid_glass, rule);
+        }
 
         if let Some(x) = part.noise {
             self.noise = Some(x.0);
