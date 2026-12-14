@@ -4,7 +4,7 @@ Base: Niri 26.04 (8ed0da44d974c32c6877d2f4630c314da0717ecb). Separate branch, ma
 
 Build: `cargo build --release --locked --features hks-continuous-corners`.
 Validate: `target/release/niri validate --config "$PWD/hks-glass-lab.kdl"`.
-Run nested (not --session): `target/release/niri --config "$PWD/hks-glass-lab.kdl" -- python3 "$PWD/tools/glass_lab.py"`.
+Run nested with visible client logs: `python3 -u tools/glass_lab.py --launch`.
 
 The nested compositor sees only its own windows. Use contrasting content behind the test window. The optional corner feature uses fixed-extent superellipse masks and four coverage samples. The broad Gaussian shadow remains circular. Liquid Glass uses an independent GLSL pass over the existing non-xray framebuffer and optional weak Kawase blur. Refraction/dispersion/highlight 0–100; depth logical px; frost approximate strength. Optics are disabled in capture and blocked-out paths. Original shaders remain the fallback. No WGPU dependency. Model informed by [liquid-rust](https://github.com/al1h3n/liquid-rust) (MIT OR Apache-2.0), not Apple's private shader.
 
@@ -15,3 +15,5 @@ Status: source prototype; compilation, KDL parsing, damage, scaling, rotation, v
 The Python standard-library script generates a color grid PNG, opens an opaque maximized Kitty behind a separate translucent 240×96 Kitty, and uses the child NIRI_SOCKET to wait for the background before opening the lens. Requires Python 3 and Kitty, no extra packages. Plain left mouse drag moves the lens via the opt-in `drag-on-click true` window rule (only floating windows, false/unset retains the original behavior); Ctrl+arrows nudge the focused lens via child IPC; Ctrl+Shift+E quits the nested compositor. The lens has a 1 logical-pixel translucent white gradient border independent of focus. The entire optical effect is produced by Niri. This script and config are test-only; the installed session and config are untouched. No new Rust build is necessary for this change. Runtime behavior of the new test client is not yet verified.
 
 Rebuild after adding `drag-on-click` (Rust and KDL changes). The normal compositor move grab handles motion and release. This rule intentionally consumes plain left-button gestures in matched floating windows; do not enable it for interactive application windows. Runtime and build validation of this change remain pending.
+
+The `--launch` supervisor starts only a new nested instance, discovers its announced socket names, and starts the test clients with those exact sockets. It keeps stderr/stdout visible instead of using Niri's silent child spawner. No rebuild needed for the supervisor. Runtime unverified.

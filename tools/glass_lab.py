@@ -4,6 +4,8 @@ No Pillow, GTK, hks-shell or additional graphics dependencies.
 """
 import json
 import os
+import queue
+import threading
 from pathlib import Path
 import struct
 import subprocess
@@ -52,23 +54,102 @@ def kitty(app_id, options, env):
     for k, v in options.items():
         args += ["-o", f"{k}={v}"]
     # Hide the cursor and avoid shell prompts. Keep the Wayland surface alive.
+    print(f"[glass-lab] Starting {app_id} on {env['WAYLAND_DISPLAY']}", flush=True)
     return subprocess.Popen(args + ["sh", "-c", "printf '\\033[?25l'; exec sleep infinity"], env=env)
 
 def wait_window(app_id, process, env):
-    end = time.monotonic() + 15
+    end = time.monotonic() + 30
+    last = "no IPC response"
     while time.monotonic() < end and process.poll() is None:
         try:
             result = subprocess.run([str(NIRI), "msg", "--json", "windows"],
                                     env=env, capture_output=True, text=True, timeout=2, check=True)
             windows = json.loads(result.stdout)
+            last = repr([(w.get("id"), w.get("app_id"), w.get("is_floating")) for w in windows])
             if any(w.get("app_id") == app_id for w in windows):
+                print(f"[glass-lab] Mapped {app_id}: {last}", flush=True)
                 return
-        except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
-            pass
+        except (OSError, ValueError, subprocess.SubprocessError, AttributeError) as exc:
+            last = str(exc)
         time.sleep(0.15)
-    raise RuntimeError(f"window did not appear in nested compositor: {app_id}")
+    raise RuntimeError(f"window did not appear: {app_id}; kitty exit={process.poll()}; last IPC: {last}")
+
+def launch_nested():
+    """Supervise a new compositor and its clients without Niri's silent spawner."""
+    if not os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+        raise RuntimeError("Run from a terminal inside the current graphical session.")
+    if not NIRI.is_file():
+        raise RuntimeError(f"Missing compiled compositor: {NIRI}")
+    host_env = os.environ.copy()
+    host_env["NIRI_DISABLE_SYSTEM_MANAGER_NOTIFY"] = "1"
+    host_env.pop("NIRI_SOCKET", None)
+    host_env.pop("WAYLAND_SOCKET", None)
+    nested = subprocess.Popen(
+        [str(NIRI), "--config", str(ROOT / "hks-glass-lab.kdl")],
+        cwd=ROOT, env=host_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", bufsize=1,
+    )
+    lines = queue.Queue()
+    def relay():
+        for line in nested.stdout:
+            print(line, end="", flush=True)
+            if "listening on Wayland socket:" in line:
+                lines.put(("WAYLAND_DISPLAY", line.split("listening on Wayland socket:",1)[1].strip()))
+            if "IPC listening on:" in line:
+                lines.put(("NIRI_SOCKET", line.split("IPC listening on:",1)[1].strip()))
+        lines.put(None)
+    threading.Thread(target=relay, daemon=True).start()
+    clients = None
+    try:
+        sockets = {}
+        deadline = time.monotonic() + 20
+        while len(sockets) < 2:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Timed out waiting for nested Wayland and IPC sockets")
+            try:
+                item = lines.get(timeout=remaining)
+            except queue.Empty:
+                raise RuntimeError("Nested compositor did not announce both sockets") from None
+            if item is None:
+                raise RuntimeError(f"Nested compositor exited: {nested.poll()}")
+            key, value = item
+            sockets[key] = value
+        client_env = os.environ.copy()
+        client_env.update(sockets)
+        for key in ("WAYLAND_SOCKET", "DISPLAY", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
+            client_env.pop(key, None)
+        print(f"[glass-lab] Nested sockets: {sockets}", flush=True)
+        clients = subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve()), "--clients"],
+                                   cwd=ROOT, env=client_env)
+        while nested.poll() is None:
+            code = clients.poll()
+            if code is not None:
+                print(f"[glass-lab] Clients exited: {code}", flush=True)
+                if code != 0:
+                    return code
+                break
+            time.sleep(0.15)
+        return nested.poll() or 0
+    finally:
+        if clients is not None and clients.poll() is None:
+            clients.terminate()
+            try:
+                clients.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                clients.kill()
+                clients.wait()
+        if nested.poll() is None:
+            nested.terminate()
+            try:
+                nested.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                nested.kill()
+                nested.wait()
 
 def main():
+    if "--launch" in sys.argv:
+        return launch_nested()
     if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("NIRI_SOCKET"):
         raise RuntimeError("Run via the nested niri startup command, not on the host.")
     env = os.environ.copy()
@@ -98,7 +179,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
     except Exception as exc:
         print(f"[glass-lab] {exc}", file=sys.stderr, flush=True)
         sys.exit(1)
