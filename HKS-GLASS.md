@@ -34,3 +34,5 @@ This test is not hks-shell integration. Rust compilation and visual behavior are
 The layer lab uses a transparent 1×1 ARGB8888 `wl_shm` buffer stretched by viewporter. The upstream single-pixel-buffer global is only registered in Niri test builds, so it must not be required by this release example. Bind failures now name the missing global. Rebuild only the example for this fix.
 
 The test client now draws a one-logical-pixel white gradient rim matching the fixed cubic superellipse, with a 2× raster and four subpixel samples. Only the rim is nontransparent; padding and material interior remain transparent. No change to compositor optics or production hks-shell. Rebuild the example only.
+
+Both layer lab panes now accept left-button dragging through their own wl_pointer and layer margins, independent of the window-only drag-on-click rule. The test supervisor sets a nested-only flag to hide the host Winit cursor while Niri renders its own. Real desktop sessions and normal nested launches are unchanged. Rebuild the compositor and example; runtime verification pending.

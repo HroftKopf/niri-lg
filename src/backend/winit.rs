@@ -49,6 +49,13 @@ impl Winit {
             .with_title("niri")
             .with_name("niri", "");
         let (backend, winit) = winit::init_from_attributes(builder)?;
+        // Nested glass lab renders its own Wayland cursor. Avoid drawing the
+        // host pointer on top of it. Leave normal nested sessions unchanged.
+        if std::env::var_os("HKS_GLASS_LAB_HIDE_HOST_CURSOR").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            backend.window().set_cursor_visible(false);
+        }
 
         let output = Output::new(
             "winit".to_string(),

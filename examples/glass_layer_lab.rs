@@ -15,7 +15,15 @@ use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_region::WlRegion,
         wl_registry::WlRegistry, wl_surface::WlSurface,
         wl_shm::{self, WlShm}, wl_shm_pool::WlShmPool},
-    Connection, Dispatch, QueueHandle,
+    Connection, Dispatch, QueueHandle, WEnum,
+};
+use wayland_client::protocol::{
+    wl_seat::{self, WlSeat},
+    wl_pointer::{self, WlPointer},
+};
+use smithay::reexports::wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    wp_cursor_shape_device_v1::{WpCursorShapeDeviceV1, Shape},
 };
 
 use std::os::fd::AsFd;
@@ -30,9 +38,40 @@ struct Pane {
     _effect: ExtBackgroundEffectSurfaceV1,
     width: u32,
     height: u32,
+    left: i32,
+    top: i32,
 }
 #[derive(Default)]
-struct State { panes: Vec<Pane>, closed: bool }
+struct State {
+    panes: Vec<Pane>,
+    closed: bool,
+    pointer: Option<WlPointer>,
+    cursor_manager: Option<WpCursorShapeManagerV1>,
+    cursor: Option<WpCursorShapeDeviceV1>,
+    focus: Option<usize>,
+    pointer_position: (f64, f64),
+    enter_serial: u32,
+    drag: Option<(usize, f64, f64)>,
+    pending_position: Option<(usize, i32, i32)>,
+}
+impl State {
+    fn cursor_shape(&self, shape: Shape) {
+        if let Some(cursor) = &self.cursor {
+            cursor.set_shape(self.enter_serial, shape);
+        }
+    }
+
+    fn apply_move(&mut self) -> bool {
+        let Some((i, left, top)) = self.pending_position.take() else { return false };
+        let pane = &mut self.panes[i];
+        if (pane.left, pane.top) == (left, top) { return false; }
+        pane.left = left;
+        pane.top = top;
+        pane.role.set_margin(top, 0, 0, left);
+        pane.surface.commit();
+        true
+    }
+}
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &WlRegistry,
@@ -50,6 +89,79 @@ delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore ExtBackgroundEffectManagerV1);
 delegate_noop!(State: ignore ExtBackgroundEffectSurfaceV1);
+delegate_noop!(State: ignore WpCursorShapeManagerV1);
+delegate_noop!(State: ignore WpCursorShapeDeviceV1);
+
+impl Dispatch<WlSeat, ()> for State {
+    fn event(state: &mut Self, seat: &WlSeat, event: wl_seat::Event,
+        _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            if caps.contains(wl_seat::Capability::Pointer) {
+                if state.pointer.is_none() {
+                    let pointer = seat.get_pointer(qh, ());
+                    state.cursor = state.cursor_manager.as_ref().map(|m| m.get_pointer(&pointer, qh, ()));
+                    state.pointer = Some(pointer);
+                }
+            } else {
+                if let Some(cursor) = state.cursor.take() { cursor.destroy(); }
+                if let Some(pointer) = state.pointer.take() {
+                    if pointer.version() >= 3 { pointer.release(); }
+                }
+                state.focus = None;
+                state.drag = None;
+                state.pending_position = None;
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
+                state.focus = state.panes.iter().position(|pane| pane.surface == surface);
+                state.pointer_position = (surface_x, surface_y);
+                state.enter_serial = serial;
+                if state.focus.is_some() {
+                    state.cursor_shape(if state.drag.is_some() { Shape::Grabbing } else { Shape::Grab });
+                }
+            }
+            wl_pointer::Event::Leave { .. } => {
+                state.focus = None;
+                state.drag = None;
+            }
+            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+                state.pointer_position = (surface_x, surface_y);
+                if let Some((i, grab_x, grab_y)) = state.drag {
+                    let pane = &state.panes[i];
+                    // Wayland motion is surface-local. Retain the original
+                    // grab offset and convert using the last committed margin.
+                    let left = (f64::from(pane.left) + surface_x - grab_x).round() as i32;
+                    let top = (f64::from(pane.top) + surface_y - grab_y).round() as i32;
+                    state.pending_position = Some((i, left.max(0), top.max(0)));
+                }
+            }
+            wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(button_state), .. } => {
+                match button_state {
+                    wl_pointer::ButtonState::Pressed => {
+                        if let Some(i) = state.focus {
+                            let (x, y) = state.pointer_position;
+                            state.drag = Some((i, x, y));
+                            state.cursor_shape(Shape::Grabbing);
+                        }
+                    }
+                    wl_pointer::ButtonState::Released => {
+                        state.drag = None;
+                        if state.focus.is_some() { state.cursor_shape(Shape::Grab); }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     fn event(state: &mut Self, role: &ZwlrLayerSurfaceV1,
@@ -168,11 +280,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("wl_shm: {e:?}"))?;
     let effects: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("ext_background_effect_manager_v1: {e:?}"))?;
     eprintln!("[glass-layer-lab] bound all required globals");
-    let mut state = State::default();
+    let mut state = State {
+        cursor_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        ..State::default()
+    };
+    let _seat: WlSeat = globals.bind(&qh, 1..=7, ()).map_err(|e| format!("wl_seat: {e:?}"))?;
 
-    for (namespace, w, h, top, radius) in [
-        ("hks-glass-layer-lens", 240u32, 96u32, 170, 46.0),
-        ("hks-glass-layer-panel", 580u32, 54u32, 25, 27.0),
+    for (namespace, w, h, left, top, radius) in [
+        ("hks-glass-layer-lens", 240u32, 96u32, 240, 170, 46.0),
+        ("hks-glass-layer-panel", 580u32, 54u32, 70, 25, 27.0),
     ] {
         let pad = 24;
         let width = w + pad * 2;
@@ -180,8 +296,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let surface = compositor.create_surface(&qh, ());
         let role = shell.get_layer_surface(&surface, None, Layer::Overlay, namespace.to_owned(), &qh, ());
         role.set_size(width, height);
-        role.set_anchor(Anchor::Top);
-        role.set_margin(top, 0, 0, 0);
+        role.set_anchor(Anchor::Top | Anchor::Left);
+        role.set_margin(top, 0, 0, left);
         role.set_exclusive_zone(-1);
         let viewport = viewporter.get_viewport(&surface, &qh, ());
         let buffer = rim_buffer(&shm, &qh, w, h, pad, radius)?;
@@ -191,11 +307,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         effect.set_blur_region(Some(&region));
         region.destroy();
         let input = compositor.create_region(&qh, ());
+        // Only the visible pane receives clicks, not its transparent padding.
+        input.add(pad as i32, pad as i32, w as i32, h as i32);
         surface.set_input_region(Some(&input));
         input.destroy();
         surface.commit();
-        state.panes.push(Pane { surface, role, viewport, buffer, _effect: effect, width, height });
+        state.panes.push(Pane { surface, role, viewport, buffer, _effect: effect, width, height, left, top });
     }
-    while !state.closed { queue.blocking_dispatch(&mut state)?; }
+    eprintln!("[glass-layer-lab] Drag either pane with the left mouse button");
+    while !state.closed {
+        queue.blocking_dispatch(&mut state)?;
+        // Coalesce pointer events from one dispatch before moving the surface.
+        // Synchronize margin changes before processing the next movement batch.
+        if state.apply_move() { queue.roundtrip(&mut state)?; }
+    }
     Ok(())
 }

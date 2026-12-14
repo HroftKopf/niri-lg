@@ -123,6 +123,7 @@ def launch_nested():
         raise RuntimeError(f"Missing compiled compositor: {NIRI}")
     host_env = os.environ.copy()
     host_env["NIRI_DISABLE_SYSTEM_MANAGER_NOTIFY"] = "1"
+    host_env["HKS_GLASS_LAB_HIDE_HOST_CURSOR"] = "1"
     host_env.pop("NIRI_SOCKET", None)
     host_env.pop("WAYLAND_SOCKET", None)
     nested = subprocess.Popen(
