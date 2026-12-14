@@ -1,8 +1,29 @@
-// Nested compositor test only.
+// Standalone nested compositor test. No host configuration or session changes.
+layout {
+    gaps 0
+    focus-ring { off; }
+    border { off; }
+    shadow { off; }
+}
+animations { off; }
+
+window-rule {
+    match app-id="^hks-glass-background$"
+    open-maximized-to-edges true
+    open-floating false
+    geometry-corner-radius 0
+    clip-to-geometry true
+}
 window-rule {
     match app-id="^hks-glass-test$"
     open-floating true
-    geometry-corner-radius 30
+    default-column-width { fixed 240; }
+    default-window-height { fixed 96; }
+    min-width 240
+    max-width 240
+    min-height 96
+    max-height 96
+    geometry-corner-radius 46
     clip-to-geometry true
     focus-ring { off; }
     border { off; }
@@ -17,4 +38,8 @@ window-rule {
             highlight 20
         }
     }
+}
+binds {
+    Mod+Q { close-window; }
+    Mod+Shift+E { quit; }
 }
