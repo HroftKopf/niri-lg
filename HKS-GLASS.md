@@ -30,3 +30,5 @@ python3 -u tools/glass_lab.py --launch --layer
 ```
 
 This test is not hks-shell integration. Rust compilation and visual behavior are pending. Fixed corner smoothing remains unchanged.
+
+The layer lab uses a transparent 1×1 ARGB8888 `wl_shm` buffer stretched by viewporter. The upstream single-pixel-buffer global is only registered in Niri test builds, so it must not be required by this release example. Bind failures now name the missing global. Rebuild only the example for this fix.

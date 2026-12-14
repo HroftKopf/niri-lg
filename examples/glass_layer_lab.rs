@@ -4,7 +4,6 @@ use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use smithay::reexports::wayland_protocols::wp::{
-    single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::{
@@ -14,9 +13,14 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::{
 use wayland_client::{
     delegate_noop, globals::{registry_queue_init, GlobalListContents},
     protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_region::WlRegion,
-        wl_registry::WlRegistry, wl_surface::WlSurface},
+        wl_registry::WlRegistry, wl_surface::WlSurface,
+        wl_shm::{self, WlShm}, wl_shm_pool::WlShmPool},
     Connection, Dispatch, QueueHandle,
 };
+
+use std::os::fd::AsFd;
+use std::io::Write;
+use std::fs::OpenOptions;
 
 struct Pane {
     surface: WlSurface,
@@ -42,7 +46,8 @@ delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore ZwlrLayerShellV1);
 delegate_noop!(State: ignore WpViewporter);
 delegate_noop!(State: ignore WpViewport);
-delegate_noop!(State: ignore WpSinglePixelBufferManagerV1);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore ExtBackgroundEffectManagerV1);
 delegate_noop!(State: ignore ExtBackgroundEffectSurfaceV1);
 
@@ -67,15 +72,32 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     }
 }
 
+// Single-pixel-buffer is available in Niri only under cfg(test). Use the
+// mandatory wl_shm ARGB8888 format, also in release builds.
+fn transparent_buffer(shm: &WlShm, qh: &QueueHandle<State>) -> Result<WlBuffer, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
+    let path = std::path::PathBuf::from(runtime).join(format!("niri-glass-lab-buffer-{}", std::process::id()));
+    let mut file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    // The fd remains valid after unlink and is transferred by Wayland.
+    std::fs::remove_file(&path)?;
+    file.write_all(&[0u8; 4])?;
+    let pool = shm.create_pool(file.as_fd(), 4, qh, ());
+    let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, ());
+    pool.destroy();
+    Ok(buffer)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
     let qh = queue.handle();
-    let compositor: WlCompositor = globals.bind(&qh, 4..=6, ())?;
-    let shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ())?;
-    let viewporter: WpViewporter = globals.bind(&qh, 1..=1, ())?;
-    let pixels: WpSinglePixelBufferManagerV1 = globals.bind(&qh, 1..=1, ())?;
-    let effects: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, ())?;
+    let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).map_err(|e| format!("wl_compositor: {e:?}"))?;
+    let shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).map_err(|e| format!("zwlr_layer_shell_v1: {e:?}"))?;
+    let viewporter: WpViewporter = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("wp_viewporter: {e:?}"))?;
+    let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("wl_shm: {e:?}"))?;
+    let effects: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("ext_background_effect_manager_v1: {e:?}"))?;
+    eprintln!("[glass-layer-lab] bound all required globals");
     let mut state = State::default();
 
     for (namespace, w, h, top) in [
@@ -92,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         role.set_margin(top, 0, 0, 0);
         role.set_exclusive_zone(-1);
         let viewport = viewporter.get_viewport(&surface, &qh, ());
-        let buffer = pixels.create_u32_rgba_buffer(0, 0, 0, 0, &qh, ());
+        let buffer = transparent_buffer(&shm, &qh)?;
         let effect = effects.get_background_effect(&surface, &qh, ());
         let region = compositor.create_region(&qh, ());
         region.add(pad as i32, pad as i32, w as i32, h as i32);
