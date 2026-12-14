@@ -1,4 +1,4 @@
-//! Two padded layer-shell surfaces. The compositor alone supplies the glass.
+//! Two padded layer-shell surfaces. The compositor supplies glass; the client draws only a rim.
 use smithay::reexports::wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
@@ -62,7 +62,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
                     if width == 0 { pane.width } else { width } as i32,
                     if height == 0 { pane.height } else { height } as i32);
                 pane.surface.attach(Some(&pane.buffer), 0, 0);
-                pane.surface.damage_buffer(0, 0, 1, 1);
+                pane.surface.damage_buffer(0, 0, (pane.width * RASTER_SCALE) as i32, (pane.height * RASTER_SCALE) as i32);
                 pane.surface.commit();
                 eprintln!("[glass-layer-lab] configured {width}x{height}");
             }
@@ -72,20 +72,90 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     }
 }
 
-// Single-pixel-buffer is available in Niri only under cfg(test). Use the
-// mandatory wl_shm ARGB8888 format, also in release builds.
-fn transparent_buffer(shm: &WlShm, qh: &QueueHandle<State>) -> Result<WlBuffer, Box<dyn std::error::Error>> {
+// Same fixed-extent cubic superellipse as continuous_sdf.frag.
+// Coordinates are in logical pixels relative to the visible material.
+fn inside(x: f64, y: f64, w: f64, h: f64, radius: f64) -> bool {
+    if x < 0.0 || y < 0.0 || x >= w || y >= h {
+        return false;
+    }
+    let r = radius.min(w * 0.5).min(h * 0.5);
+    if r <= 0.0 {
+        return true;
+    }
+    let dx = (r - x.min(w - x)).max(0.0) / r;
+    let dy = (r - y.min(h - y)).max(0.0) / r;
+    dx.powi(3) + dy.powi(3) <= 1.0
+}
+
+const RASTER_SCALE: u32 = 2;
+
+fn rim_pixels(w: u32, h: u32, pad: u32, radius: f64) -> Vec<u8> {
+    let bw = (w + 2 * pad) * RASTER_SCALE;
+    let bh = (h + 2 * pad) * RASTER_SCALE;
+    let mut bytes = vec![0; (bw * bh * 4) as usize];
+    let (w, h) = (f64::from(w), f64::from(h));
+    let scale = f64::from(RASTER_SCALE);
+    // A one-logical-pixel inset border, lit more strongly from the top left.
+    // 2x buffer + four coverage samples per texel gives stable curved edges.
+    for y in 0..bh {
+        for x in 0..bw {
+            let mut covered = 0;
+            for dy in [0.25, 0.75] {
+                for dx in [0.25, 0.75] {
+                    let px = (f64::from(x) + dx) / scale - f64::from(pad);
+                    let py = (f64::from(y) + dy) / scale - f64::from(pad);
+                    if inside(px, py, w, h, radius)
+                        && !inside(px - 1.0, py - 1.0, w - 2.0, h - 2.0, radius - 1.0)
+                    {
+                        covered += 1;
+                    }
+                }
+            }
+            if covered == 0 { continue; }
+            let px = (f64::from(x) + 0.5) / scale - f64::from(pad);
+            let py = (f64::from(y) + 0.5) / scale - f64::from(pad);
+            let light = (0.65 * py / h + 0.35 * px / w).clamp(0.0, 1.0);
+            let alpha = ((176.0 - 123.0 * light) * f64::from(covered) / 4.0).round() as u8;
+            let i = ((y * bw + x) * 4) as usize;
+            // Native-endian premultiplied ARGB8888. White has rgb == alpha.
+            bytes[i..i+4].fill(alpha);
+        }
+    }
+    bytes
+}
+
+// Standard release-compatible wl_shm; only the narrow rim is nontransparent.
+fn rim_buffer(shm: &WlShm, qh: &QueueHandle<State>, w: u32, h: u32, pad: u32, radius: f64) -> Result<WlBuffer, Box<dyn std::error::Error>> {
     use std::os::unix::fs::OpenOptionsExt;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
     let path = std::path::PathBuf::from(runtime).join(format!("niri-glass-lab-buffer-{}", std::process::id()));
     let mut file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
-    // The fd remains valid after unlink and is transferred by Wayland.
     std::fs::remove_file(&path)?;
-    file.write_all(&[0u8; 4])?;
-    let pool = shm.create_pool(file.as_fd(), 4, qh, ());
-    let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, qh, ());
+    let pixels = rim_pixels(w, h, pad, radius);
+    file.write_all(&pixels)?;
+    let bw = ((w + 2 * pad) * RASTER_SCALE) as i32;
+    let bh = ((h + 2 * pad) * RASTER_SCALE) as i32;
+    let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, qh, ());
+    let buffer = pool.create_buffer(0, bw, bh, bw * 4, wl_shm::Format::Argb8888, qh, ());
     pool.destroy();
     Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_rim_is_visible() {
+        let (w, h, pad) = (240, 96, 24);
+        let bytes = rim_pixels(w, h, pad, 46.0);
+        let bw = (w + 2 * pad) * RASTER_SCALE;
+        let alpha = |x: u32, y: u32| bytes[((y * bw + x) * 4) as usize];
+        assert_eq!(alpha(0, 0), 0);
+        assert_eq!(alpha((pad + w/2)*2, (pad+h/2)*2), 0);
+        assert_eq!(alpha(pad*2, pad*2), 0);
+        assert!(alpha((pad+w/2)*2, pad*2) > 0);
+        assert!(alpha((pad+w/2)*2, pad*2) > alpha((pad+w/2)*2, (pad+h)*2-1));
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -100,9 +170,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("[glass-layer-lab] bound all required globals");
     let mut state = State::default();
 
-    for (namespace, w, h, top) in [
-        ("hks-glass-layer-lens", 240u32, 96u32, 170),
-        ("hks-glass-layer-panel", 580u32, 54u32, 25),
+    for (namespace, w, h, top, radius) in [
+        ("hks-glass-layer-lens", 240u32, 96u32, 170, 46.0),
+        ("hks-glass-layer-panel", 580u32, 54u32, 25, 27.0),
     ] {
         let pad = 24;
         let width = w + pad * 2;
@@ -114,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         role.set_margin(top, 0, 0, 0);
         role.set_exclusive_zone(-1);
         let viewport = viewporter.get_viewport(&surface, &qh, ());
-        let buffer = transparent_buffer(&shm, &qh)?;
+        let buffer = rim_buffer(&shm, &qh, w, h, pad, radius)?;
         let effect = effects.get_background_effect(&surface, &qh, ());
         let region = compositor.create_region(&qh, ());
         region.add(pad as i32, pad as i32, w as i32, h as i32);
