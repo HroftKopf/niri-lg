@@ -15,7 +15,7 @@ use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_region::WlRegion,
         wl_registry::WlRegistry, wl_surface::WlSurface,
         wl_shm::{self, WlShm}, wl_shm_pool::WlShmPool},
-    Connection, Dispatch, QueueHandle, WEnum,
+    Connection, Dispatch, Proxy as _, QueueHandle, WEnum,
 };
 use wayland_client::protocol::{
     wl_seat::{self, WlSeat},
