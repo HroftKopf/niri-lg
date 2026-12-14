@@ -131,6 +131,8 @@ xshell = "0.2.7"
 pkg-config = "0.3.33"
 
 [features]
+# Experimental opt-in continuous corner geometry.
+hks-continuous-corners = []
 default = ["dbus", "systemd", "xdp-gnome-screencast"]
 # Enables D-Bus support (serve various freedesktop and GNOME interfaces, accessibility tree, power button handling).
 dbus = ["dep:zbus", "dep:async-io", "dep:accesskit", "dep:accesskit_unix"]

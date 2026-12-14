@@ -10,6 +10,12 @@ use super::renderer::NiriRenderer;
 use super::shader_element::ShaderProgram;
 use crate::render_helpers::blur::BlurProgram;
 
+// Select one geometry implementation for all existing rounding mask consumers.
+#[cfg(feature = "hks-continuous-corners")]
+macro_rules! hks_rounding_source { () => { include_str!("continuous_sdf.frag") }; }
+#[cfg(not(feature = "hks-continuous-corners"))]
+macro_rules! hks_rounding_source { () => { include_str!("rounding_alpha.frag") }; }
+
 pub struct Shaders {
     pub border: Option<ShaderProgram>,
     pub shadow: Option<ShaderProgram>,
@@ -40,7 +46,7 @@ impl Shaders {
             renderer,
             concat!(
                 include_str!("border.frag"),
-                include_str!("rounding_alpha.frag")
+                hks_rounding_source!()
             ),
             &[
                 UniformName::new("colorspace", UniformType::_1f),
@@ -66,7 +72,7 @@ impl Shaders {
             renderer,
             concat!(
                 include_str!("shadow.frag"),
-                include_str!("rounding_alpha.frag")
+                hks_rounding_source!()
             ),
             &[
                 UniformName::new("shadow_color", UniformType::_4f),
@@ -89,7 +95,7 @@ impl Shaders {
             .compile_custom_texture_shader(
                 concat!(
                     include_str!("clipped_surface.frag"),
-                    include_str!("rounding_alpha.frag"),
+                    hks_rounding_source!(),
                     "\nvec4 postprocess(vec4 color) { return color; }",
                 ),
                 &[
@@ -108,7 +114,7 @@ impl Shaders {
             .compile_custom_texture_shader(
                 concat!(
                     include_str!("clipped_surface.frag"),
-                    include_str!("rounding_alpha.frag"),
+                    hks_rounding_source!(),
                     include_str!("postprocess.frag"),
                 ),
                 &[
@@ -226,7 +232,7 @@ fn compile_resize_program(
     let mut program = include_str!("resize_prelude.frag").to_string();
     program.push_str(src);
     program.push_str(include_str!("resize_epilogue.frag"));
-    program.push_str(include_str!("rounding_alpha.frag"));
+    program.push_str(hks_rounding_source!());
 
     ShaderProgram::compile(
         renderer,
